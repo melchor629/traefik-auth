@@ -1,8 +1,7 @@
 {
   "recommendations": [
     "vadimcn.vscode-lldb",
-    "EditorConfig.EditorConfig",
-    "rust-lang.rust-analyzer"
+    "EditorConfig.EditorConfig"
   ],
   "unwantedRecommendations": [
     "ms-azuretools.vscode-docker"

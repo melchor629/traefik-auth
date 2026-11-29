@@ -1,14 +1,14 @@
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, HashMap},
+    collections::HashMap,
     str::FromStr,
     sync::{Arc, Mutex},
 };
 
 use async_trait::async_trait;
 use jaws::{
-    Claims, SignatureBytes, TokenVerifier,
-    key::{DeserializeJWK, JWKeyType},
+    Claims, SignatureBytes,
+    key::{JwkSet, VerifyingWebKey},
     token::Unverified,
 };
 use oauth2::{
@@ -26,30 +26,11 @@ const LOG_TARGET: &str = "traefik_auth::oauth2";
 type BasicOauthClient =
     BasicClient<EndpointSet, EndpointNotSet, EndpointNotSet, EndpointNotSet, EndpointSet>;
 
-#[derive(serde::Deserialize)]
-struct JsonWebKey {
-    #[serde(rename = "kty")]
-    key_type: String,
-
-    #[serde(rename = "kid")]
-    key_id: String,
-
-    #[serde(flatten)]
-    parameters: BTreeMap<String, serde_json::Value>,
-}
-
-#[derive(serde::Deserialize)]
-struct JWKS {
-    keys: Vec<JsonWebKey>,
-}
-
-type DynTokenVerifier = Box<dyn TokenVerifier<SignatureBytes>>;
-
 #[derive(Default)]
 struct OAuth2ProviderInner {
     client: Option<BasicOauthClient>,
     openid_configuration: Option<OpenidConfiguration>,
-    jwks: Option<JWKS>,
+    jwks: Option<JwkSet<VerifyingWebKey>>,
 }
 
 pub(crate) struct OAuth2Provider {
@@ -123,7 +104,7 @@ impl OAuth2Provider {
                 .body()
                 .await?
                 .to_vec();
-            let jwks: JWKS = serde_json::from_slice(&jwks_bytes)?;
+            let jwks: JwkSet<VerifyingWebKey> = serde_json::from_slice(&jwks_bytes)?;
             inner.jwks = Some(jwks);
         }
 
@@ -144,37 +125,12 @@ impl OAuth2Provider {
         Ok(inner.client.as_ref().unwrap().clone())
     }
 
-    fn get_verifier_for_keyid(&self, kid: &str) -> Result<Option<DynTokenVerifier>, AuthError> {
-        type EcEs256 = jaws::algorithms::ecdsa::VerifyingKey<p256::NistP256>;
-        type EcEs384 = jaws::algorithms::ecdsa::VerifyingKey<p384::NistP384>;
-        type RsaRs256 = jaws::algorithms::rsa::pkcs1v15::VerifyingKey<rsa::sha2::Sha256>;
-        type RsaRs384 = jaws::algorithms::rsa::pkcs1v15::VerifyingKey<rsa::sha2::Sha384>;
-        type RsaRs512 = jaws::algorithms::rsa::pkcs1v15::VerifyingKey<rsa::sha2::Sha512>;
-
+    fn get_verifier_for_keyid(&self, kid: &str) -> Option<VerifyingWebKey> {
         let inner_lock = self.inner.lock().unwrap();
         let inner = inner_lock.borrow();
         let jwks = inner.jwks.as_ref().unwrap();
-        let jwk = jwks.get(kid).unwrap();
-        let verifier: Option<DynTokenVerifier> = match jwk.key_type.as_str() {
-            EcEs256::KEY_TYPE => match jwk.algorithm().unwrap() {
-                "ES256" => Some(Box::new(EcEs256::build(jwk.parameters.clone())?)),
-                "ES384" => Some(Box::new(EcEs384::build(jwk.parameters.clone())?)),
-                _ => None,
-            },
-            RsaRs256::KEY_TYPE => match jwk.algorithm() {
-                Some("RS384") => Some(Box::new(RsaRs384::new(rsa::RsaPublicKey::build(
-                    jwk.parameters.clone(),
-                )?))),
-                Some("RS512") => Some(Box::new(RsaRs512::new(rsa::RsaPublicKey::build(
-                    jwk.parameters.clone(),
-                )?))),
-                _ => Some(Box::new(RsaRs256::new(rsa::RsaPublicKey::build(
-                    jwk.parameters.clone(),
-                )?))),
-            },
-            _ => None,
-        };
-        Ok(verifier)
+
+        jwks.get(kid).map(|a| a.clone())
     }
 }
 
@@ -216,13 +172,13 @@ impl AuthProvider for OAuth2Provider {
 
             let token_header = token.header();
             let kid = token_header.key_id().unwrap();
-            let Some(verifier) = self.get_verifier_for_keyid(kid)? else {
+            let Some(verifier) = self.get_verifier_for_keyid(kid) else {
                 log::error!(target: LOG_TARGET, "Could not determine verifier for JWK {kid}");
                 // TODO maybe error?
                 return Ok(AuthResponse::Unauthorized);
             };
 
-            let token = token.verify::<_, SignatureBytes>(verifier.as_ref())?;
+            let token = token.verify::<_, SignatureBytes>(&verifier)?;
 
             // map claims from oauth2 token to our token
             let mut claims = HashMap::<String, String>::new();
@@ -266,17 +222,5 @@ impl AuthProvider for OAuth2Provider {
         ctx.session
             .set("oauth2:csrf_token".into(), csrf_token.secret().clone());
         Ok(AuthResponse::Redirect(auth_url.to_string()))
-    }
-}
-
-impl JWKS {
-    fn get<'a>(&'a self, kid: &str) -> Option<&'a JsonWebKey> {
-        self.keys.iter().find(|k| k.key_id == kid)
-    }
-}
-
-impl JsonWebKey {
-    fn algorithm<'a>(&'a self) -> Option<&'a str> {
-        self.parameters.get("alg").and_then(|v| v.as_str())
     }
 }
