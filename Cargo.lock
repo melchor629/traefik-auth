@@ -1437,13 +1437,12 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "jaws"
-version = "2.1.2"
+version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6b63a549ccc0ebeed7f1a4f04af876b034535653f4e0b7963b6b2b192621c846"
+checksum = "b336f5c09737ce10cb07167d08932a56d4703932050757131c9bf3a7476c6eee"
 dependencies = [
  "base64ct",
  "bytes",
- "chrono",
  "crypto-bigint",
  "digest 0.11.3",
  "ecdsa",
